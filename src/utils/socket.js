@@ -6,7 +6,11 @@ const { Examiner } = require("../models/Examiner"); // eslint-disable-line no-un
 const { Student } = require("../models/Student");
 const { LogEvent } = require("../models/LogEvent");
 const { ExamSession } = require("../models/ExamSession");
-const { PROCTORING_EVENTS, THRESHOLDS, EVENT_RULE_MAP } = require("../constants");
+const {
+  PROCTORING_EVENTS,
+  THRESHOLDS,
+  EVENT_RULE_MAP,
+} = require("../constants");
 
 let io;
 
@@ -21,8 +25,11 @@ function initSocket(server) {
   });
 
   io.use(async (socket, next) => {
-    const token = socket.handshake.auth.token || socket.handshake.headers.authorization?.split(" ")[1];
-    if (!token) return next(new Error("Authentication error: No token provided"));
+    const token =
+      socket.handshake.auth.token ||
+      socket.handshake.headers.authorization?.split(" ")[1];
+    if (!token)
+      return next(new Error("Authentication error: No token provided"));
     try {
       const decoded = verifyToken(token);
       const user = await User.findById(decoded.sub).populate("profileRef");
@@ -82,7 +89,12 @@ function initSocket(server) {
           const kind = PROCTORING_EVENTS[data?.kind] ? data.kind : null;
           const meta = kind
             ? PROCTORING_EVENTS[kind]
-            : { label: data?.type || "Violation", priority: data?.priority || "medium", scoreDelta: 5, terminates: false };
+            : {
+                label: data?.type || "Violation",
+                priority: data?.priority || "medium",
+                scoreDelta: 5,
+                terminates: false,
+              };
 
           // Requirement A: ExamSession.monitoringRules exists so a
           // specific exam can turn a check off (e.g. no fullscreen lock),
@@ -97,7 +109,11 @@ function initSocket(server) {
             ? await ExamSession.findOne({ examCode: student.examId }).lean()
             : null;
           const ruleKey = kind ? EVENT_RULE_MAP[kind] : null;
-          if (ruleKey && session?.monitoringRules && session.monitoringRules[ruleKey] === false) {
+          if (
+            ruleKey &&
+            session?.monitoringRules &&
+            session.monitoringRules[ruleKey] === false
+          ) {
             return;
           }
 
@@ -131,12 +147,25 @@ function initSocket(server) {
           // making it effectively dead code. Evaluating it first ensures a
           // student who exceeds the fullscreen-exit limit sees the accurate
           // "exceeded fullscreen exit limit" reason instead.
-          if (!willTerminate && meta.label === 'Exited full-screen') {
-            const pastExits = await LogEvent.countDocuments({ studentId: student._id, type: 'Exited full-screen' });
+          if (!willTerminate && meta.label === "Exited full-screen") {
+            // IMPORTANT: scoped to studentId + examTitle so this only counts
+            // fullscreen exits from the student's *current* exam attempt.
+            // Without the examTitle filter this would count every
+            // "Exited full-screen" LogEvent the student has ever generated,
+            // including past exams/sessions — causing a student who exited
+            // fullscreen 3+ times cumulatively across unrelated past exams
+            // to be terminated on their very first exit in a brand-new exam,
+            // bypassing the 5s client-side grace period entirely.
+            const pastExits = await LogEvent.countDocuments({
+              studentId: student._id,
+              type: "Exited full-screen",
+              examTitle: student.examTitle,
+            });
             // Since we already created logEvent above, pastExits includes this latest one.
             if (pastExits > 2) {
               willTerminate = true;
-              terminationReason = "Exceeded fullscreen exit limit (more than 2 exits)";
+              terminationReason =
+                "Exceeded fullscreen exit limit (more than 2 exits)";
             }
           }
 
@@ -145,7 +174,10 @@ function initSocket(server) {
             terminationReason = `Accumulated ${THRESHOLDS.FLAG_POINTS_LIMIT} or more flag points`;
           }
 
-          if (!willTerminate && newFlagCount > THRESHOLDS.TOTAL_FLAGS_COUNT_LIMIT) {
+          if (
+            !willTerminate &&
+            newFlagCount > THRESHOLDS.TOTAL_FLAGS_COUNT_LIMIT
+          ) {
             willTerminate = true;
             terminationReason = `Accumulated more than ${THRESHOLDS.TOTAL_FLAGS_COUNT_LIMIT} flags`;
           }
@@ -169,7 +201,9 @@ function initSocket(server) {
                   },
                 },
               },
-            ).catch((err) => console.error("Failed to record integrity flag on session:", err));
+            ).catch((err) =>
+              console.error("Failed to record integrity flag on session:", err),
+            );
           }
 
           const updates = {
@@ -187,38 +221,54 @@ function initSocket(server) {
               updates.recoveryCount = currentRecoveryCount + 1;
               updates.terminationReason = null; // Clear it since it's an interruption
               willTerminate = false; // Prevent force_submit
-              
+
               // We will emit force_interrupt later
-              const updatedStudent = await Student.findByIdAndUpdate(student._id, updates, {
-                returnDocument: "after",
-                runValidators: true,
-              }).lean();
-              
+              const updatedStudent = await Student.findByIdAndUpdate(
+                student._id,
+                updates,
+                {
+                  returnDocument: "after",
+                  runValidators: true,
+                },
+              ).lean();
+
               updatedStudent.status = updatedStudent.sessionStatus;
               updatedStudent.id = updatedStudent._id;
               delete updatedStudent.sessionStatus;
-              
+
               io.to("examiners").emit("new_log", logEvent.toJSON());
               io.to("examiners").emit("student_updated", updatedStudent);
-              io.to(`student_${profileRef}`).emit("force_interrupt", { reason: terminationReason });
-              
+              io.to(`student_${profileRef}`).emit("force_interrupt", {
+                reason: terminationReason,
+              });
+
               // Set 2-minute timer for auto-submit if not resumed
               setTimeout(async () => {
                 try {
-                  const checkStudent = await Student.findById(student._id).lean();
-                  if (checkStudent && checkStudent.sessionStatus === "interrupted") {
+                  const checkStudent = await Student.findById(
+                    student._id,
+                  ).lean();
+                  if (
+                    checkStudent &&
+                    checkStudent.sessionStatus === "interrupted"
+                  ) {
                     const finalUpdates = {
                       sessionStatus: "terminated",
-                      terminationReason: "Failed to resume session within 2 minutes",
+                      terminationReason:
+                        "Failed to resume session within 2 minutes",
                       interruptionReason: null,
                       interruptedAt: null,
-                      lastEvent: "Auto-terminated (recovery timeout)"
+                      lastEvent: "Auto-terminated (recovery timeout)",
                     };
-                    const finalStudent = await Student.findByIdAndUpdate(student._id, finalUpdates, { returnDocument: "after" }).lean();
+                    const finalStudent = await Student.findByIdAndUpdate(
+                      student._id,
+                      finalUpdates,
+                      { returnDocument: "after" },
+                    ).lean();
                     finalStudent.status = finalStudent.sessionStatus;
                     finalStudent.id = finalStudent._id;
                     delete finalStudent.sessionStatus;
-                    
+
                     const timeoutLog = await LogEvent.create({
                       id: `LOG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
                       studentId: finalStudent.id,
@@ -226,19 +276,27 @@ function initSocket(server) {
                       examTitle: finalStudent.examTitle,
                       type: "Session terminated",
                       priority: "high",
-                      timestamp: [new Date().getHours(), new Date().getMinutes(), new Date().getSeconds()].map((n) => String(n).padStart(2, "0")).join(":"),
-                      note: "Failed to resume session within 2 minutes"
+                      timestamp: [
+                        new Date().getHours(),
+                        new Date().getMinutes(),
+                        new Date().getSeconds(),
+                      ]
+                        .map((n) => String(n).padStart(2, "0"))
+                        .join(":"),
+                      note: "Failed to resume session within 2 minutes",
                     });
-                    
+
                     io.to("examiners").emit("new_log", timeoutLog.toJSON());
                     io.to("examiners").emit("student_updated", finalStudent);
-                    io.to(`student_${profileRef}`).emit("force_submit", { reason: finalUpdates.terminationReason });
+                    io.to(`student_${profileRef}`).emit("force_submit", {
+                      reason: finalUpdates.terminationReason,
+                    });
                   }
                 } catch (e) {
                   console.error("Recovery timeout error:", e);
                 }
               }, 120000);
-              
+
               return; // We handled the interruption flow, exit the event handler early
             } else {
               // Proceed with termination if max recoveries exceeded
@@ -247,10 +305,14 @@ function initSocket(server) {
             }
           }
 
-          const updatedStudent = await Student.findByIdAndUpdate(student._id, updates, {
-            returnDocument: "after",
-            runValidators: true,
-          }).lean();
+          const updatedStudent = await Student.findByIdAndUpdate(
+            student._id,
+            updates,
+            {
+              returnDocument: "after",
+              runValidators: true,
+            },
+          ).lean();
 
           updatedStudent.status = updatedStudent.sessionStatus;
           updatedStudent.id = updatedStudent._id;
@@ -263,7 +325,9 @@ function initSocket(server) {
             // Server-authoritative termination: tell the student's own
             // exam window to submit-and-lock immediately, independent of
             // whatever the client-side handler for this event does.
-            io.to(`student_${profileRef}`).emit("force_submit", { reason: terminationReason });
+            io.to(`student_${profileRef}`).emit("force_submit", {
+              reason: terminationReason,
+            });
           }
         } catch (error) {
           console.error("Socket error on student_log:", error);
