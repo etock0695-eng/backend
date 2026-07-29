@@ -58,7 +58,7 @@ function buildProctoringConfig(session) {
  * papers still awaiting coordinator approval are invisible to students,
  * exactly as they are to the rest of the institute.
  */
-const VISIBLE_STATUSES = ["scheduled", "completed"];
+const VISIBLE_STATUSES = ["scheduled", "completed", "live"];
 
 function paperWindowHasPassed(paper) {
   if (!paper.date || paper.date === "—") return false;
