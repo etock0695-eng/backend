@@ -137,6 +137,17 @@ const EVENT_RULE_MAP = Object.freeze({
     'internet-disconnect': 'internetDisconnect',
 });
 
+// Requirement 5: per-exam, per-student attendance gate. An examiner must
+// mark a student "present" before that student's exam-start endpoint will
+// let them in — see ExamSession.attendance / exam.controller.js's
+// getExamAttendance/markAttendance, and student_portal.controller.js's
+// getExamQuestions gate.
+const ATTENDANCE_STATUSES = Object.freeze({
+    PENDING: "pending",
+    PRESENT: "present",
+    ABSENT: "absent",
+});
+
 module.exports = {
     ROLES,
     ALL_ROLES,
@@ -159,4 +170,5 @@ module.exports = {
     PROCTORING_EVENTS,
     THRESHOLDS,
     EVENT_RULE_MAP,
+    ATTENDANCE_STATUSES,
 };

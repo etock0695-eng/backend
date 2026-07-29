@@ -8,7 +8,19 @@ const { ApiResponse } = require("../utils/apiResponse");
 const { asyncHandler } = require("../utils/asyncHandler");
 const { gradeAnswer, sanitizeQuestionForStudent } = require("../utils/grading");
 const { isLive, hasEnded, parseWindowStart } = require("../utils/examTiming");
-const { PROCTORING_EVENTS, THRESHOLDS } = require("../constants");
+const { PROCTORING_EVENTS, THRESHOLDS, ATTENDANCE_STATUSES } = require("../constants");
+
+/**
+ * Requirement 5: a student with no entry in ExamSession.attendance for
+ * themselves hasn't been looked at yet by an examiner, which reads as
+ * "pending" — never "absent" by default. See exam.controller.js's
+ * getExamAttendance/markAttendance for how an examiner writes these.
+ */
+function getAttendanceStatus(session, studentId) {
+  if (!session) return ATTENDANCE_STATUSES.PENDING;
+  const entry = (session.attendance || []).find((a) => String(a.student) === String(studentId));
+  return entry ? entry.status : ATTENDANCE_STATUSES.PENDING;
+}
 
 // Falls back to "everything on" when an exam has no ExamSession (or the
 // session predates the monitoringRules field) — matches the previous
@@ -86,7 +98,7 @@ function examStatusFor(paper, hasSubmission) {
   return "live";
 }
 
-function toStudentExamSummary(paper, hasSubmission, hall, proctoring) {
+function toStudentExamSummary(paper, hasSubmission, hall, proctoring, attendance) {
   const status = examStatusFor(paper, hasSubmission);
   
   let endTime = null;
@@ -110,6 +122,11 @@ function toStudentExamSummary(paper, hasSubmission, hall, proctoring) {
     questionCount: (paper.questions || []).length,
     status,
     missed: status === "completed" && !hasSubmission,
+    // Requirement 5: lets the frontend show "waiting for attendance" /
+    // "marked absent" state on the exam-detail/instructions screens instead
+    // of only finding out when the (real, server-enforced) gate in
+    // getExamQuestions below rejects the start request.
+    attendance: attendance || ATTENDANCE_STATUSES.PENDING,
     ...(proctoring ? { proctoring } : {}),
   };
 }
@@ -142,14 +159,24 @@ const getMyExams = asyncHandler(async (req, res) => {
     department: student.department,
   }).lean();
   const hallMap = new Map();
-  sessions.forEach((s) => hallMap.set(String(s.paper), s.hall));
+  const attendanceMap = new Map();
+  sessions.forEach((s) => {
+    hallMap.set(String(s.paper), s.hall);
+    attendanceMap.set(String(s.paper), getAttendanceStatus(s, student._id));
+  });
 
   const mySubmissions = await Submission.find({ institute: req.user.institute, student: student._id })
     .select("paper")
     .lean();
   const submittedPaperIds = new Set(mySubmissions.map((s) => String(s.paper)));
 
-  const exams = papers.map((p) => toStudentExamSummary(p, submittedPaperIds.has(String(p._id)), hallMap.get(String(p._id))));
+  const exams = papers.map((p) => toStudentExamSummary(
+    p,
+    submittedPaperIds.has(String(p._id)),
+    hallMap.get(String(p._id)),
+    null,
+    attendanceMap.get(String(p._id)),
+  ));
   return res.status(200).json(new ApiResponse(200, exams, "Exams fetched"));
 });
 
@@ -178,7 +205,13 @@ const getExamById = asyncHandler(async (req, res) => {
   return res.status(200).json(
     new ApiResponse(
       200,
-      toStudentExamSummary(paper, !!submission, session?.hall, buildProctoringConfig(session)),
+      toStudentExamSummary(
+        paper,
+        !!submission,
+        session?.hall,
+        buildProctoringConfig(session),
+        getAttendanceStatus(session, student._id),
+      ),
       "Exam fetched",
     ),
   );
@@ -212,7 +245,21 @@ const getExamQuestions = asyncHandler(async (req, res) => {
 
   // Reset student live monitoring fields on new exam start
   const session = await ExamSession.findOne({ paper: paper._id }).lean();
-  
+
+  // Requirement 5: the actual enforcement point — an examiner must have
+  // explicitly marked this student "present" for this exam (see
+  // exam.controller.js's markAttendance) before the question paper is
+  // handed over. "pending" and "absent" are both blocked, with distinct
+  // messages so the student knows whether to go find their invigilator or
+  // that they've already been marked absent.
+  const attendanceStatus = getAttendanceStatus(session, student._id);
+  if (attendanceStatus === ATTENDANCE_STATUSES.ABSENT) {
+    throw new ApiError(403, "You have been marked absent for this exam. Contact your examiner if you believe this is a mistake.");
+  }
+  if (attendanceStatus !== ATTENDANCE_STATUSES.PRESENT) {
+    throw new ApiError(403, "Your attendance hasn't been marked yet. Please check in with your examiner/invigilator before starting the exam.");
+  }
+
   const updates = {
     examId: paper.examCode,
     examTitle: paper.title,

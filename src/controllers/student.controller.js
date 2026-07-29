@@ -5,6 +5,9 @@ const { ExamSession } = require("../models/ExamSession");
 const { ApiError } = require("../utils/apiError");
 const { ApiResponse } = require("../utils/apiResponse");
 const { asyncHandler } = require("../utils/asyncHandler");
+const { getIO } = require("../utils/socket");
+const { THRESHOLDS } = require("../constants");
+
 
 /**
  * Resolves the exam codes this examiner has access to, based on ExamSession assignments
@@ -47,7 +50,14 @@ const getAllStudents = asyncHandler(async (req, res) => {
     status: s.sessionStatus,
     sessionStatus: undefined,
   }));
-  return res.status(200).json(new ApiResponse(200, mappedStudents, "Students fetched"));
+  // Sibling field, not inside `data` — `data` stays the plain student array
+  // frontend code already expects (`studentsRes.data`). This rides along so
+  // the examiner UI's severity badges (scoreStatus/flagTone in mockData.js)
+  // can read the *real* thresholds instead of hardcoding their own copy that
+  // could silently drift from what utils/socket.js actually enforces.
+  const response = new ApiResponse(200, mappedStudents, "Students fetched");
+  response.thresholds = THRESHOLDS;
+  return res.status(200).json(response);
 });
 
 /**
@@ -124,6 +134,31 @@ const resumeStudent = asyncHandler(async (req, res) => {
   const safeStudent = student.toJSON();
   safeStudent.status = safeStudent.sessionStatus;
   delete safeStudent.sessionStatus;
+
+  // Broadcast to all connected examiners so anyone else watching Live
+  // Monitoring sees the resume in real time (previously this endpoint never
+  // touched the socket layer at all, so only the acting examiner's own tab
+  // reflected the change, via its own REST response).
+  const io = getIO();
+  io.to("examiners").emit("new_log", {
+    id: eventId,
+    studentId: student._id,
+    studentName: student.name,
+    examTitle: student.examTitle,
+    type: "Session resumed",
+    priority: "low",
+    timestamp,
+    note: "Resumed from checkpoint after interruption.",
+  });
+  io.to("examiners").emit("student_updated", safeStudent);
+
+  // This is the actual fix for "resume doesn't reach the student": send a
+  // targeted event to this student's own socket room. The frontend's old
+  // listener was for `student_updated`, but that event is only ever
+  // broadcast to the "examiners" room (see utils/socket.js) — a student
+  // socket, which only joins `student_${id}`, could never receive it. This
+  // dedicated event actually reaches the interrupted student's exam tab.
+  io.to(`student_${student._id}`).emit("session_resumed", safeStudent);
 
   return res.status(200).json(new ApiResponse(200, safeStudent, "Session resumed successfully"));
 });

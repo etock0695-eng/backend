@@ -12,6 +12,18 @@ const monitoringRulesSchema = new Schema(
   { _id: false }
 );
 
+// Requirement 5: attendance-gated exam start. One entry per student an
+// examiner has marked for this session; a student with no entry is
+// implicitly "pending" (see exam.controller.js / student_portal.controller.js).
+const attendanceEntrySchema = new Schema(
+  {
+    student: { type: Schema.Types.ObjectId, ref: "Student", required: true },
+    status: { type: String, enum: ["pending", "present", "absent"], default: "pending" },
+    markedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
 const integrityFlagSchema = new Schema(
   {
     type: { type: String, required: true },
@@ -55,6 +67,7 @@ const examSessionSchema = new Schema(
     enrolledStudents: [{ type: Schema.Types.ObjectId, ref: "User" }],
     monitoringRules: { type: monitoringRulesSchema, default: () => ({}) },
     integrityFlags: [integrityFlagSchema],
+    attendance: [attendanceEntrySchema],
   },
   { timestamps: true }
 );
