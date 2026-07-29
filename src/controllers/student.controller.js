@@ -132,6 +132,16 @@ const resumeStudent = asyncHandler(async (req, res) => {
   });
 
   const safeStudent = student.toJSON();
+  // IMPORTANT: the Student schema's toJSON transform deletes `_id`, and the
+  // schema also has its own separate, human-readable `id` field (e.g.
+  // "STU-2291") that's usually unset. Every other student endpoint
+  // (getAllStudents, terminateStudent) explicitly remaps `id` to the real
+  // Mongo _id before responding — this one didn't, so the `student_updated`
+  // socket broadcast and REST response below carried an id that never
+  // matched `s.id` in the examiner frontend's state (which is keyed off
+  // the Mongo _id from getAllStudents). That mismatch caused the resumed
+  // student to silently fail to update in the Live Monitoring list.
+  safeStudent.id = student._id.toString();
   safeStudent.status = safeStudent.sessionStatus;
   delete safeStudent.sessionStatus;
 

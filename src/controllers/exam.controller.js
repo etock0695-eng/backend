@@ -115,9 +115,25 @@ const updateMonitoringRules = asyncHandler(async (req, res) => {
 async function findAccessibleSession(req) {
   if (!req.examiner) throw new ApiError(403, "Examiner profile not found for this account");
 
-  const session = await ExamSession.findOne({
+  // Resolve via the Paper first (examCode -> paper._id -> session), the same
+  // path student_portal.controller.js uses for getExamById/getExamQuestions.
+  // ExamSession.examCode is only `index: true`, not `unique: true` (neither
+  // is Paper.examCode) — matching on the examCode string directly, like this
+  // used to, could in principle resolve a *different* ExamSession than the
+  // one the student's own attendance check reads (which always goes through
+  // paper._id), so an examiner's attendance write could silently land on the
+  // wrong document and never be visible to the student. Anchoring both sides
+  // on paper._id guarantees they always agree.
+  const paper = await Paper.findOne({
     examCode: req.params.examId,
     institute: req.user.institute,
+  }).lean();
+  if (!paper) {
+    throw new ApiError(404, "Exam session not found or not accessible to this examiner");
+  }
+
+  const session = await ExamSession.findOne({
+    paper: paper._id,
     $or: [{ examiner: req.user._id }, { department: req.examiner.department }],
   }).populate("paper");
 
